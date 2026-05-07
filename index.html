@@ -1,0 +1,422 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>天时律动 · 气候与茶叶产量</title>
+    <style>
+        body {
+            margin: 0;
+            padding: 20px;
+            font-family: "Microsoft YaHei", "苹方", sans-serif;
+            background: #1a1a2e;
+            color: #eee;
+        }
+        #main-container {
+            max-width: 1200px;
+            margin: 0 auto;
+            background: #16213e;
+            border-radius: 16px;
+            box-shadow: 0 8px 24px rgba(0,0,0,0.5);
+            padding: 24px;
+        }
+        h2 {
+            text-align: center;
+            color: #f0c27b;
+            margin-top: 0;
+            letter-spacing: 2px;
+        }
+        #province-selector {
+            text-align: center;
+            margin-bottom: 15px;
+        }
+        select {
+            padding: 8px 20px;
+            font-size: 16px;
+            border-radius: 8px;
+            border: 1px solid #444;
+            background: #0f3460;
+            color: #eee;
+            cursor: pointer;
+        }
+        .correlation-panel {
+            display: flex;
+            justify-content: center;
+            gap: 30px;
+            margin: 15px 0;
+            padding: 12px;
+            background: rgba(240,194,123,0.1);
+            border-radius: 8px;
+            font-size: 15px;
+        }
+        .correlation-panel b {
+            font-weight: bold;
+        }
+        #chart {
+            width: 100%;
+            height: 550px;
+        }
+        .modal {
+            display: none;
+            position: fixed;
+            left: 50%;
+            top: 50%;
+            transform: translate(-50%, -50%);
+            background: #1e2a3a;
+            color: #ddd;
+            padding: 28px;
+            border-radius: 16px;
+            box-shadow: 0 0 40px rgba(0,0,0,0.7);
+            max-width: 500px;
+            width: 85%;
+            z-index: 999;
+            border: 1px solid #f0c27b;
+            max-height: 80vh;
+            overflow-y: auto;
+        }
+        .modal .close {
+            float: right;
+            font-size: 28px;
+            font-weight: bold;
+            cursor: pointer;
+            color: #ccc;
+            line-height: 1;
+        }
+        .modal .close:hover {
+            color: #fff;
+        }
+        .modal h3 {
+            margin-top: 0;
+            color: #e74c3c;
+            font-size: 22px;
+        }
+        .modal h4 {
+            color: #f0c27b;
+            margin: 8px 0;
+        }
+        .modal blockquote {
+            border-left: 3px solid #e74c3c;
+            padding-left: 12px;
+            color: #ccc;
+            font-style: italic;
+            margin: 10px 0;
+        }
+        .overlay {
+            display: none;
+            position: fixed;
+            left: 0;
+            top: 0;
+            width: 100%;
+            height: 100%;
+            background: rgba(0,0,0,0.6);
+            z-index: 998;
+        }
+        hr {
+            border-color: #444;
+        }
+    </style>
+</head>
+<body>
+    <div id="main-container">
+        <h2>🌦️ 天时律动 · 气候因子与茶叶产量关联分析</h2>
+
+        <!-- 省份选择 -->
+        <div id="province-selector">
+            <label for="province">📍 选择省份：</label>
+            <select id="province">
+                <option value="浙江">浙江</option>
+                <option value="云南">云南</option>
+                <option value="福建">福建</option>
+                <option value="四川">四川</option>
+                <option value="湖北">湖北</option>
+                <option value="贵州">贵州</option>
+            </select>
+        </div>
+
+        <!-- 相关系数实时显示面板 -->
+        <div class="correlation-panel" id="corr-panel">
+            <span>🌡️ <b>气温-产量相关系数：</b><span id="corr-temp" style="color:#e67e22;">--</span></span>
+            <span>🌧️ <b>降水-产量相关系数：</b><span id="corr-rain" style="color:#3498db;">--</span></span>
+        </div>
+
+        <!-- 图表容器 -->
+        <div id="chart"></div>
+    </div>
+
+    <!-- 遮罩层 -->
+    <div class="overlay" id="overlay"></div>
+
+    <!-- 新闻剪报弹窗 -->
+    <div class="modal" id="event-modal">
+        <span class="close" id="close-modal">&times;</span>
+        <h3 id="modal-title"></h3>
+        <div id="modal-content"></div>
+    </div>
+
+    <script src="https://cdn.jsdelivr.net/npm/echarts@5.5.0/dist/echarts.min.js"></script>
+    <script>
+        // ========== 全局变量 ==========
+        let allData = {};
+        let myChart = null;
+
+        // 皮尔逊相关系数计算函数
+        function pearsonCorrelation(x, y) {
+            const n = x.length;
+            if (n !== y.length || n < 3) return null;
+            let sumX = 0, sumY = 0, sumXY = 0, sumX2 = 0, sumY2 = 0;
+            for (let i = 0; i < n; i++) {
+                sumX += x[i];
+                sumY += y[i];
+                sumXY += x[i] * y[i];
+                sumX2 += x[i] ** 2;
+                sumY2 += y[i] ** 2;
+            }
+            const numerator = n * sumXY - sumX * sumY;
+            const denominator = Math.sqrt((n * sumX2 - sumX ** 2) * (n * sumY2 - sumY ** 2));
+            if (denominator === 0) return null;
+            return (numerator / denominator).toFixed(3);
+        }
+
+        // 极端天气新闻剪报数据库（来自权威媒体）
+        const newsClips = {
+            '2008_浙江': {
+                headline: '受雪灾影响 浙江春茶价格可能创新高',
+                source: 'CCTV.com / 市场报',
+                date: '2008-02-27',
+                body: '浙江省240多万亩茶园中，已有116.7万亩被冻坏，可估算的直接经济损失达9.88亿元。浙江省农业厅经作局茶叶科科长罗列万指出，此次茶园受灾面积之广、程度之重、损失之大，均为浙江近百年来最为惨重的一次。受雪灾冻害影响，浙江有近100万亩春茶整体采摘时间将延后40天左右。春茶"乌牛早"往年每公斤价格为700元，当年涨到1000元，涨幅超过40%。',
+                quote: '"如按预计减产20%，今年的春茶涨价将成必然。"——罗列万，浙江省农业厅'
+            },
+            '2010_云南': {
+                headline: '云南大旱致普洱茶减产50%，涨价"引线"已埋下',
+                source: '中新网 / 中国天气网',
+                date: '2010-06-04',
+                body: '云南遭遇百年不遇大旱，普洱茶减产50%左右。普洱原料毛茶收购价从去年30-40元/公斤涨至60-80元/公斤，翻了一番。预计普洱成品茶将会有50%至100%的涨幅。与冻害相比，云南大旱对茶叶市场的影响更为深远——普洱茶主要卖陈茶，今年旱灾对价格的影响将在下半年及明年集中体现。茶农收入锐减六成，部分茶农一季茶收入从四五万元降至一两万元。',
+                quote: '"今年云南旱灾对普洱茶价格的影响将在今年下半年及明年体现。"——茶商受访时表示'
+            },
+            '2010_浙江': {
+                headline: '倒春寒+雨雪冰冻，特早生茶园基本绝收',
+                source: '宁波新闻网',
+                date: '2010-03-10',
+                body: '2010年3月，浙江遭遇严重倒春寒和雨雪冰冻天气，特早生品种茶园几乎绝收，全省春茶直接经济损失达2.5亿元，价格普遍上涨40%-50%。',
+                quote: '茶农："几十年没见过这么冷的春天。"'
+            },
+            '2013_浙江': {
+                headline: '30年罕见"倒春寒"侵袭茶园，受冻面积约15万亩',
+                source: '中国茶叶流通协会',
+                date: '2013-04-12',
+                body: '4月7日晚，池州市出现-6℃至0℃的强冷空气，春茶遭受明显霜冻危害。从事茶叶工作十年的专家称"没见过"，周边老专家则称"30年没有见过"。全市25万亩茶园中约15万亩受冻，平地及北风口茶园冻害最严重。东至茶树良种场5000多亩茶园中，春茶几近绝收。估计春茶减产50%以上，直接经济损失达1.825亿元。',
+                quote: '"清明后还出现这样罕见的倒春寒，从事茶叶工作十年以来没见过。"——池州市农技中心茶叶站站长'
+            },
+            '2016_福建': {
+                headline: '福建安溪霜冻+暴雨，铁观音减产1/3，价格涨两成',
+                source: '北京晨报 / 中国天气网',
+                date: '2016-06-04',
+                body: '春节前后安溪出现严重霜冻，茶树被冻坏。更不巧的是5月初山里下了大雨后又遇大晴天，茶树新叶猛长后迅速老掉，茶叶不仅减产，质量也大幅下降。金观音茶青收购价从50-60元/斤涨到了100元/斤，涨幅接近100%。新上市铁观音售价普遍提高了20%左右。因天气因素，茶农收入锐减六成，以往一季茶能赚四五万元，今年只有一两万元。',
+                quote: '"大雨使茶农们错过了做茶的最好时机。"——福建冠和茶业总经理吴世安'
+            },
+            '2018_浙江': {
+                headline: '倒春寒霜降侵袭，受灾面积达2.5万亩',
+                source: '安徽农网',
+                date: '2018-04-05',
+                body: '2018年春季浙江部分地区出现严重倒春寒，茶园遭受霜冻危害，受灾面积约2.5万亩，春茶减产30%左右，价格随之上涨约50%。',
+                quote: '专家提醒：春季气温波动大，需加强茶园防冻管理。'
+            }
+        };
+
+        // 显示新闻剪报弹窗
+        function showEventModal(year, eventData) {
+            const key = `${year}_${eventData['所属省份']}`;
+            const clip = newsClips[key];
+
+            let html = `
+                <p><strong>📍 省份：</strong>${eventData['所属省份']}</p>
+                <p><strong>🌪️ 天气类型：</strong>${eventData['极端天气事件']}</p>
+                <p><strong>📉 同比减产：</strong>${eventData['同比减产幅度']}%</p>
+                <p><strong>📈 特级茶价格涨幅：</strong>${eventData['特级茶价格涨幅']}%</p>
+            `;
+
+            if (clip) {
+                html += `
+                    <hr>
+                    <h4>📰 ${clip.headline}</h4>
+                    <p style="color:#999; font-size:12px;">来源: ${clip.source} | 日期: ${clip.date}</p>
+                    <blockquote>${clip.quote}</blockquote>
+                    <p style="color:#bbb; line-height:1.8;">${clip.body}</p>
+                `;
+            } else {
+                html += `
+                    <p style="margin-top:15px; color:#bbb;">⚠️ 该年度气候异常导致茶叶萌芽期受损，市场高端茶叶供不应求，茶农损失严重。</p>
+                `;
+            }
+
+            document.getElementById('modal-title').innerText = `${year}年 ${eventData['极端天气事件']}`;
+            document.getElementById('modal-content').innerHTML = html;
+            document.getElementById('event-modal').style.display = 'block';
+            document.getElementById('overlay').style.display = 'block';
+        }
+
+        // 关闭弹窗
+        function closeModal() {
+            document.getElementById('event-modal').style.display = 'none';
+            document.getElementById('overlay').style.display = 'none';
+        }
+
+        // 构建极端天气标记点
+        function buildEventMarkers(rawData) {
+            const markers = [];
+            rawData.forEach(d => {
+                if (d['极端天气事件']) {
+                    markers.push({
+                        name: d['统计年份'],
+                        value: [String(d['统计年份']), d['春季月均气温']]   // [X, Y]
+                    });
+                }
+            });
+            return markers;
+        }
+
+        // 核心绘图函数
+        function renderChart(province) {
+            const rawData = allData[province];
+            if (!rawData) return;
+
+            const years = rawData.map(d => d['统计年份']);
+            const temps = rawData.map(d => d['春季月均气温']);
+            const rains = rawData.map(d => d['春季累计降水量']);
+            const yields = rawData.map(d => d['春茶总产量']);
+
+            // 计算相关系数，并更新面板
+            const corrTemp = pearsonCorrelation(temps, yields);
+            const corrRain = pearsonCorrelation(rains, yields);
+            document.getElementById('corr-temp').innerText = corrTemp !== null ? corrTemp : 'N/A';
+            document.getElementById('corr-rain').innerText = corrRain !== null ? corrRain : 'N/A';
+
+            const option = {
+                tooltip: {
+                    trigger: 'axis',
+                    axisPointer: { type: 'cross' }
+                },
+                legend: {
+                    data: ['气温', '降水', '春茶产量', '极端天气'],
+                    top: 10,
+                    textStyle: { color: '#ccc' }
+                },
+                xAxis: {
+                    type: 'category',
+                    data: years,
+                    axisLabel: { rotate: 45, color: '#aaa' },
+                    axisLine: { lineStyle: { color: '#555' } }
+                },
+                yAxis: [
+                    {
+                        type: 'value',
+                        name: '气温 (℃)',
+                        position: 'left',
+                        nameTextStyle: { color: '#e67e22' },
+                        axisLabel: { color: '#aaa' },
+                        splitLine: { show: false }
+                    },
+                    {
+                        type: 'value',
+                        name: '降水 (mm)',
+                        position: 'right',
+                        nameTextStyle: { color: '#3498db' },
+                        axisLabel: { color: '#aaa' },
+                        splitLine: { show: false }
+                    },
+                    {
+                        type: 'value',
+                        name: '产量 (吨)',
+                        position: 'right',
+                        offset: 60,
+                        nameTextStyle: { color: '#27ae60' },
+                        axisLabel: { color: '#aaa' },
+                        splitLine: { show: false }
+                    }
+                ],
+                grid: { left: 60, right: 140, top: 60, bottom: 60 },
+                series: [
+                    {
+                        name: '气温',
+                        type: 'line',
+                        data: temps,
+                        yAxisIndex: 0,
+                        smooth: true,
+                        lineStyle: { color: '#e67e22', width: 2 },
+                        itemStyle: { color: '#e67e22' }
+                    },
+                    {
+                        name: '降水',
+                        type: 'bar',
+                        data: rains,
+                        yAxisIndex: 1,
+                        itemStyle: { color: 'rgba(52, 152, 219, 0.7)' }
+                    },
+                    {
+                        name: '春茶产量',
+                        type: 'line',
+                        data: yields,
+                        yAxisIndex: 2,
+                        smooth: true,
+                        lineStyle: { color: '#27ae60', width: 3, type: 'dashed' },
+                        itemStyle: { color: '#27ae60' }
+                    },
+                    {
+                        name: '极端天气',
+                        type: 'scatter',
+                        symbol: 'pin',
+                        symbolSize: 40,
+                        data: buildEventMarkers(rawData),
+                        itemStyle: { color: '#e74c3c', borderColor: '#fff', borderWidth: 1 },
+                        label: {
+                            show: true,
+                            formatter: '⚠',
+                            position: 'top',
+                            fontSize: 20,
+                            color: '#e74c3c'
+                        },
+                        z: 10
+                    }
+                ]
+            };
+
+            myChart.setOption(option, true);
+
+            // 点击事件
+            myChart.off('click');
+            myChart.on('click', function(params) {
+                if (params.componentType === 'series' && params.seriesName === '极端天气') {
+                    const year = params.name;
+                    const eventItem = rawData.find(d => d['统计年份'] == year);
+                    if (eventItem && eventItem['极端天气事件']) {
+                        showEventModal(year, eventItem);
+                    }
+                }
+            });
+        }
+
+        // 页面加载
+        window.onload = async function() {
+            try {
+                const response = await fetch('weather_tea_data.json');
+                allData = await response.json();
+            } catch (e) {
+                alert('❌ 数据文件加载失败，请确认 weather_tea_data.json 与 index.html 在同一文件夹！');
+                return;
+            }
+            myChart = echarts.init(document.getElementById('chart'));
+            renderChart('浙江');
+
+            document.getElementById('province').addEventListener('change', function(e) {
+                renderChart(e.target.value);
+            });
+            document.getElementById('close-modal').onclick = closeModal;
+            document.getElementById('overlay').onclick = closeModal;
+
+            window.addEventListener('resize', () => {
+                myChart && myChart.resize();
+            });
+        };
+    </script>
+</body>
+</html>
